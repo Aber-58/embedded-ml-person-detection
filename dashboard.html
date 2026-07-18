@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EML Lab Challenge — Live Detection</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --page:        #0d0d0d;
+    --surface:     #1a1a19;
+    --text-1:      #ffffff;
+    --text-2:      #c3c2b7;
+    --muted:       #898781;
+    --border:      rgba(255,255,255,0.10);
+    --good:        #0ca30c;
+    --warning:     #fab219;
+    --critical:    #d03b3b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: var(--page);
+    color: var(--text-1);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 28px 20px 40px;
+  }
+  header {
+    width: 100%;
+    max-width: 720px;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    margin-bottom: 20px;
+  }
+  h1 {
+    font-size: 20px;
+    font-weight: 600;
+    margin: 0;
+    letter-spacing: -0.01em;
+  }
+  .subtitle {
+    color: var(--muted);
+    font-size: 13px;
+    margin-top: 2px;
+  }
+  .badge {
+    font-size: 12px;
+    color: var(--text-2);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 4px 12px;
+    white-space: nowrap;
+  }
+  .controls {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
+  }
+  select#backend-select {
+    background: var(--surface);
+    color: var(--text-1);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 5px 10px;
+    font-size: 13px;
+    font-family: inherit;
+  }
+  .backend-hint {
+    font-size: 11px;
+    color: var(--muted);
+    max-width: 220px;
+    text-align: right;
+  }
+  .switching-overlay {
+    position: absolute;
+    inset: 0;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    background: rgba(13,13,13,0.72);
+    color: var(--text-1);
+    font-size: 14px;
+    letter-spacing: 0.02em;
+  }
+  .switching-overlay.active { display: flex; }
+  .video-panel {
+    width: 100%;
+    max-width: 720px;
+    aspect-ratio: 16 / 9;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    overflow: hidden;
+    position: relative;
+    cursor: pointer;
+  }
+  .video-panel img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .video-panel .hint {
+    position: absolute;
+    bottom: 10px;
+    right: 14px;
+    font-size: 11px;
+    color: var(--text-2);
+    background: rgba(0,0,0,0.45);
+    padding: 3px 9px;
+    border-radius: 999px;
+    pointer-events: none;
+  }
+  .tiles {
+    width: 100%;
+    max-width: 720px;
+    margin-top: 16px;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 12px;
+  }
+  .tile {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 16px;
+    min-width: 0;
+  }
+  .tile .label {
+    font-size: 11px;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: 6px;
+  }
+  .tile .value {
+    font-size: 26px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tile .status-row {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+  }
+  .tile .status-label {
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .tile .status-label.good { color: var(--good); }
+  .tile .status-label.warning { color: var(--warning); }
+  .tile .status-label.critical { color: var(--critical); }
+  .tile .sub {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+  @media (max-width: 560px) {
+    .tiles { grid-template-columns: repeat(2, 1fr); }
+  }
+</style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Live Person Detection</h1>
+      <div class="subtitle">Embedded ML Lab Challenge · Track B</div>
+    </div>
+    <div class="controls">
+      <select id="backend-select">
+        <option value="bn">BN (Original, unfusioniert)</option>
+        <option value="fused">Fused (BN einfusioniert)</option>
+        <option value="onnx">ONNXRuntime (TensorRT/CUDA-EP)</option>
+      </select>
+      <div class="backend-hint" id="backend-hint">–</div>
+    </div>
+  </header>
+
+  <div class="video-panel" id="video-panel" title="Doppelklick für Vollbild">
+    <img id="stream" src="/stream.mjpg" alt="Live-Kamera-Feed mit Erkennungen">
+    <div class="hint">Doppelklick = Vollbild</div>
+    <div class="switching-overlay" id="switching-overlay">Wechsle Backend …</div>
+  </div>
+
+  <div class="tiles">
+    <div class="tile">
+      <div class="label">FPS</div>
+      <div class="status-row">
+        <div class="value" id="fps-value">–</div>
+      </div>
+      <div class="sub"><span class="status-label" id="fps-status">–</span></div>
+    </div>
+    <div class="tile">
+      <div class="label">Backend</div>
+      <div class="value" id="backend-value" style="font-size:20px;">–</div>
+      <div class="sub" id="backend-sub">–</div>
+    </div>
+    <div class="tile">
+      <div class="label">Erkannt</div>
+      <div class="value" id="detections-value">–</div>
+      <div class="sub">Objekte im Frame</div>
+    </div>
+    <div class="tile">
+      <div class="label">Top-Konfidenz</div>
+      <div class="value" id="score-value">–</div>
+      <div class="sub">höchster Score</div>
+    </div>
+  </div>
+
+<script>
+  const fpsValue = document.getElementById('fps-value');
+  const fpsStatus = document.getElementById('fps-status');
+  const backendValue = document.getElementById('backend-value');
+  const backendSub = document.getElementById('backend-sub');
+  const detectionsValue = document.getElementById('detections-value');
+  const scoreValue = document.getElementById('score-value');
+  const backendSelect = document.getElementById('backend-select');
+  const backendHint = document.getElementById('backend-hint');
+  const switchingOverlay = document.getElementById('switching-overlay');
+
+  const BACKEND_HINTS = {
+    bn: 'Original-Checkpoint, BatchNorm noch separat',
+    fused: 'BN in Conv-Gewichte einfusioniert, gleiche Erkennungen, weniger Rechenschritte',
+    onnx: 'Export über onnxruntime, nutzt TensorRT/CUDA falls verfügbar',
+  };
+
+  let switchPending = false;
+
+  backendSelect.addEventListener('change', async () => {
+    switchPending = true;
+    switchingOverlay.classList.add('active');
+    try {
+      await fetch(`/switch?backend=${backendSelect.value}`, { cache: 'no-store' });
+    } catch (e) {
+      switchPending = false;
+      switchingOverlay.classList.remove('active');
+    }
+  });
+
+  function fpsStatusFor(fps) {
+    if (fps >= 12) return { cls: 'good', label: '● flüssig' };
+    if (fps >= 5) return { cls: 'warning', label: '▲ spürbar' };
+    return { cls: 'critical', label: '✕ langsam' };
+  }
+
+  async function poll() {
+    try {
+      const res = await fetch('/stats.json', { cache: 'no-store' });
+      const s = await res.json();
+
+      fpsValue.textContent = s.fps.toFixed(1);
+      const status = fpsStatusFor(s.fps);
+      fpsStatus.textContent = status.label;
+      fpsStatus.className = 'status-label ' + status.cls;
+
+      backendValue.textContent = s.backend;
+      backendSub.textContent = s.person_only ? 'Person-only-Filter aktiv' : 'alle 20 Klassen';
+
+      detectionsValue.textContent = s.num_detections;
+      scoreValue.textContent = s.num_detections > 0 ? s.top_score.toFixed(2) : '–';
+
+      if (!switchPending && document.activeElement !== backendSelect) {
+        backendSelect.value = s.backend;
+      }
+      backendHint.textContent = BACKEND_HINTS[s.backend] || '';
+
+      if (s.switching) {
+        switchingOverlay.classList.add('active');
+      } else {
+        switchPending = false;
+        switchingOverlay.classList.remove('active');
+      }
+    } catch (e) {
+      fpsStatus.textContent = '✕ keine Verbindung';
+      fpsStatus.className = 'status-label critical';
+    }
+  }
+
+  setInterval(poll, 400);
+  poll();
+
+  const panel = document.getElementById('video-panel');
+  panel.addEventListener('dblclick', () => {
+    if (!document.fullscreenElement) {
+      panel.requestFullscreen().catch(() => {});
+    } else {
+      document.exitFullscreen();
+    }
+  });
+</script>
+</body>
+</html>

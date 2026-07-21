@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="de">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>EML Lab Challenge — Live Detection</title>
+<title>Live Person Detection</title>
 <style>
   :root {
     color-scheme: dark;
@@ -48,14 +48,6 @@
     font-size: 13px;
     margin-top: 2px;
   }
-  .badge {
-    font-size: 12px;
-    color: var(--text-2);
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    padding: 4px 12px;
-    white-space: nowrap;
-  }
   .controls {
     display: flex;
     flex-direction: column;
@@ -75,6 +67,26 @@
     font-size: 11px;
     color: var(--muted);
     max-width: 220px;
+    text-align: right;
+  }
+  .threshold-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .threshold-row label {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .threshold-row input[type=range] {
+    width: 110px;
+    accent-color: var(--good);
+  }
+  .threshold-row .threshold-value {
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    min-width: 28px;
     text-align: right;
   }
   .switching-overlay {
@@ -174,22 +186,27 @@
   <header>
     <div>
       <h1>Live Person Detection</h1>
-      <div class="subtitle">Embedded ML Lab Challenge · Track B</div>
+      <div class="subtitle">TinyYOLOv2 on Jetson Nano</div>
     </div>
     <div class="controls">
       <select id="backend-select">
-        <option value="bn">BN (Original, unfusioniert)</option>
-        <option value="fused">Fused (BN einfusioniert)</option>
-        <option value="onnx">ONNXRuntime (TensorRT/CUDA-EP)</option>
+        <option value="bn">BN (unfused)</option>
+        <option value="fused">Fused (BN folded into Conv)</option>
+        <option value="onnx">ONNXRuntime (TensorRT/CUDA EP)</option>
       </select>
+      <div class="threshold-row">
+        <label for="threshold-slider">Confidence</label>
+        <input type="range" id="threshold-slider" min="0" max="0.9" step="0.05" value="0.35">
+        <span class="threshold-value" id="threshold-value">0.35</span>
+      </div>
       <div class="backend-hint" id="backend-hint">–</div>
     </div>
   </header>
 
-  <div class="video-panel" id="video-panel" title="Doppelklick für Vollbild">
-    <img id="stream" src="/stream.mjpg" alt="Live-Kamera-Feed mit Erkennungen">
-    <div class="hint">Doppelklick = Vollbild</div>
-    <div class="switching-overlay" id="switching-overlay">Wechsle Backend …</div>
+  <div class="video-panel" id="video-panel" title="Double-click for fullscreen">
+    <img id="stream" src="/stream.mjpg" alt="Live camera feed with detections">
+    <div class="hint">Double-click = fullscreen</div>
+    <div class="switching-overlay" id="switching-overlay">Switching backend…</div>
   </div>
 
   <div class="tiles">
@@ -206,14 +223,14 @@
       <div class="sub" id="backend-sub">–</div>
     </div>
     <div class="tile">
-      <div class="label">Erkannt</div>
+      <div class="label">Detected</div>
       <div class="value" id="detections-value">–</div>
-      <div class="sub">Objekte im Frame</div>
+      <div class="sub">objects in frame</div>
     </div>
     <div class="tile">
-      <div class="label">Top-Konfidenz</div>
+      <div class="label">Top confidence</div>
       <div class="value" id="score-value">–</div>
-      <div class="sub">höchster Score</div>
+      <div class="sub">highest score</div>
     </div>
   </div>
 
@@ -227,11 +244,13 @@
   const backendSelect = document.getElementById('backend-select');
   const backendHint = document.getElementById('backend-hint');
   const switchingOverlay = document.getElementById('switching-overlay');
+  const thresholdSlider = document.getElementById('threshold-slider');
+  const thresholdValue = document.getElementById('threshold-value');
 
   const BACKEND_HINTS = {
-    bn: 'Original-Checkpoint, BatchNorm noch separat',
-    fused: 'BN in Conv-Gewichte einfusioniert, gleiche Erkennungen, weniger Rechenschritte',
-    onnx: 'Export über onnxruntime, nutzt TensorRT/CUDA falls verfügbar',
+    bn: 'Original checkpoint, BatchNorm still separate',
+    fused: 'BN folded into Conv weights, identical detections, fewer ops per layer',
+    onnx: 'Exported via onnxruntime, uses TensorRT/CUDA if available',
   };
 
   let switchPending = false;
@@ -247,10 +266,19 @@
     }
   });
 
+  let thresholdDebounce = null;
+  thresholdSlider.addEventListener('input', () => {
+    thresholdValue.textContent = parseFloat(thresholdSlider.value).toFixed(2);
+    clearTimeout(thresholdDebounce);
+    thresholdDebounce = setTimeout(() => {
+      fetch(`/set_threshold?value=${thresholdSlider.value}`, { cache: 'no-store' }).catch(() => {});
+    }, 150);
+  });
+
   function fpsStatusFor(fps) {
-    if (fps >= 12) return { cls: 'good', label: '● flüssig' };
-    if (fps >= 5) return { cls: 'warning', label: '▲ spürbar' };
-    return { cls: 'critical', label: '✕ langsam' };
+    if (fps >= 12) return { cls: 'good', label: '● smooth' };
+    if (fps >= 5) return { cls: 'warning', label: '▲ noticeable lag' };
+    return { cls: 'critical', label: '✕ slow' };
   }
 
   async function poll() {
@@ -264,7 +292,7 @@
       fpsStatus.className = 'status-label ' + status.cls;
 
       backendValue.textContent = s.backend;
-      backendSub.textContent = s.person_only ? 'Person-only-Filter aktiv' : 'alle 20 Klassen';
+      backendSub.textContent = s.person_only ? 'person-only filter active' : 'all 20 classes';
 
       detectionsValue.textContent = s.num_detections;
       scoreValue.textContent = s.num_detections > 0 ? s.top_score.toFixed(2) : '–';
@@ -274,6 +302,11 @@
       }
       backendHint.textContent = BACKEND_HINTS[s.backend] || '';
 
+      if (document.activeElement !== thresholdSlider) {
+        thresholdSlider.value = s.conf_threshold;
+        thresholdValue.textContent = s.conf_threshold.toFixed(2);
+      }
+
       if (s.switching) {
         switchingOverlay.classList.add('active');
       } else {
@@ -281,7 +314,7 @@
         switchingOverlay.classList.remove('active');
       }
     } catch (e) {
-      fpsStatus.textContent = '✕ keine Verbindung';
+      fpsStatus.textContent = '✕ no connection';
       fpsStatus.className = 'status-label critical';
     }
   }

@@ -87,7 +87,10 @@ class ONNXYoloDetector:
         self.input_name = self.session.get_inputs()[0].name
 
     def __call__(self, x: torch.Tensor, yolo: bool = True) -> torch.Tensor:
-        raw = self.session.run(None, {self.input_name: x.numpy()})[0]
+        # onnxruntime's Python API only accepts host (numpy) arrays - x may already be a CUDA
+        # tensor (e.g. when the caller used letterbox_and_preprocess_gpu()), so bring it back
+        # first; a no-op .cpu() if x was already on the host, as before this change.
+        raw = self.session.run(None, {self.input_name: x.cpu().numpy()})[0]
         raw = torch.from_numpy(raw)
         if yolo:
             return decode_yolo(raw, self.anchors)

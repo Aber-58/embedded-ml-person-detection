@@ -3,24 +3,25 @@ averaged over real camera frames. Plain FPS numbers can't say *where* the time g
 fills in that breakdown so "why is fused-cuda stuck near 10fps despite jetson_clocks" has an
 actual answer instead of a guess.
 
-Run inside the eml-lab container (needs torch/cv2/the real camera; only one process may hold
+Run inside the target container (needs torch/cv2/the real camera; only one process may hold
 the camera at a time - close any Jupyter cell with Camera/CameraDisplay open first):
     python3 profile_pipeline.py --backend bn
     python3 profile_pipeline.py --backend fused
     python3 profile_pipeline.py --backend onnx
+    python3 profile_pipeline.py --backend onnx --gpu-preprocess   # see live_pipeline.py
 """
 import argparse
 import time
 
-import cv2  # noqa: F401  (import before torch - see TRACK_B_IMPLEMENTATION.md static-TLS note)
+import cv2  # noqa: F401  (import before torch - avoids a glibc static-TLS crash on this board)
 import torch
 
 from utils.camera import Camera
 from utils.live_pipeline import (preprocess_frame, run_detection_profiled, draw_boxes,
-                                  letterbox_frame, unletterbox_boxes)
+                                  letterbox_frame, unletterbox_boxes, letterbox_and_preprocess_gpu)
 from utils.model_utils import load_any_model
 from utils.onnx_export import ONNXYoloDetector
-from utils.viz import class_to_num
+from utils.viz import class_to_num, num_to_class
 
 
 def main():
@@ -36,6 +37,7 @@ def main():
     parser.add_argument("--no-person-only", dest="person_only", action="store_false")
     parser.add_argument("--conf-threshold", type=float, default=0.1)
     parser.add_argument("--nms-threshold", type=float, default=0.25)
+    parser.add_argument("--gpu-preprocess", action="store_true", default=False)
     args = parser.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -46,7 +48,14 @@ def main():
     else:
         model = ONNXYoloDetector(args.fused_onnx)  # picks its own onnxruntime provider
 
-    class_filter = class_to_num("person") if args.person_only else None
+    # A checkpoint already retrained down to a single class has no other class to filter *out*,
+    # and its one output class is index 0 - not the 20-class VOC "person" index class_to_num()
+    # returns. Applying the filter unconditionally would silently drop every detection for any
+    # single-class checkpoint.
+    class_filter = class_to_num("person") if (args.person_only and model.num_classes > 1) else None
+    # Same reasoning for the label: num_to_class(0) is "aeroplane" in the 20-class VOC table,
+    # which would mislabel a correctly detected person on a single-class checkpoint.
+    label_fn = (lambda cls: "person") if getattr(model, "num_classes", 20) == 1 else num_to_class
 
     cam = Camera(width=640, height=360, capture_width=1280, capture_height=720, capture_fps=30)
     stage_totals = {"capture_ms": 0.0, "preprocess_ms": 0.0, "h2d_ms": 0.0, "inference_ms": 0.0,
@@ -58,8 +67,11 @@ def main():
             frame_bgr = cam.read()
             t_capture = time.perf_counter()
 
-            canvas, transform = letterbox_frame(frame_bgr, args.size)
-            tensor = preprocess_frame(canvas)
+            if args.gpu_preprocess:
+                tensor, transform = letterbox_and_preprocess_gpu(frame_bgr, args.size, device)
+            else:
+                canvas, transform = letterbox_frame(frame_bgr, args.size)
+                tensor = preprocess_frame(canvas)
             t_preprocess = time.perf_counter()
 
             boxes, timings = run_detection_profiled(model, tensor, args.conf_threshold,
@@ -67,7 +79,7 @@ def main():
             boxes = unletterbox_boxes(boxes[0], transform, args.size)
             t_detect = time.perf_counter()
 
-            frame = draw_boxes(frame_bgr.copy(), boxes)
+            frame = draw_boxes(frame_bgr.copy(), boxes, label_fn=label_fn)
             t_draw = time.perf_counter()
 
             if i >= args.warmup:
@@ -86,7 +98,7 @@ def main():
     capture_ms = stage_totals["capture_ms"] / n
 
     print(f"\nbackend={args.backend} device={device} person_only={args.person_only} "
-          f"({n} frames after {args.warmup} warmup)\n")
+          f"gpu_preprocess={args.gpu_preprocess} ({n} frames after {args.warmup} warmup)\n")
     for stage, total in stage_totals.items():
         avg = total / n
         share = f"  ({100 * avg / pipeline_ms:.0f}% of pipeline)" if stage != "capture_ms" else "  (excluded from pipeline total below)"

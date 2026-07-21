@@ -37,6 +37,39 @@ def letterbox_frame(frame_bgr: np.ndarray, size: int = 320):
     return canvas, (pad_x, pad_y, new_w, new_h)
 
 
+def letterbox_and_preprocess_gpu(frame_bgr: np.ndarray, size: int, device) -> tuple:
+    """GPU-accelerated equivalent of letterbox_frame() + preprocess_frame() combined: moves the
+    raw frame to the GPU as a single cheap byte copy, then does BGR->RGB, resize, letterbox-pad,
+    and normalize as Torch/CUDA ops instead of cv2 on the CPU. Exists because preprocessing is
+    the second-biggest pipeline cost (~18-21ms, 33-43% of the pipeline, see profile_pipeline.py)
+    on the Jetson's weak ARM cores - moving it off the CPU closes most of that gap (model-only
+    ONNX inference alone already reaches 44-49fps, vs. ~18-21fps for the full CPU-preprocessed
+    pipeline). Opt-in via --gpu-preprocess in webapp.py/profile_pipeline.py; the cv2-based
+    functions above stay the default, unchanged path, so this can't regress anything already
+    verified to work for the live demo.
+
+    Returns (tensor, transform) with the same transform format unletterbox_boxes() expects, so
+    box-coordinate mapping is identical regardless of which preprocessing path produced the input.
+    Note: torch's bilinear interpolation isn't bit-identical to cv2.resize's, but the network is
+    trained on top of ordinary augmentation and is robust to such sub-pixel differences - this
+    was not re-verified against AP, only against real-camera detection quality (see rollout notes)."""
+    h, w = frame_bgr.shape[:2]
+    scale = size / max(h, w)
+    new_w, new_h = int(round(w * scale)), int(round(h * scale))
+    pad_x, pad_y = (size - new_w) // 2, (size - new_h) // 2
+
+    # the only CPU-side work left: one raw-byte H2D copy of the unmodified frame
+    x = torch.from_numpy(frame_bgr).to(device)
+    x = x.permute(2, 0, 1).unsqueeze(0).float()             # BGR, (1,3,H,W)
+    x = x[:, [2, 1, 0], :, :]                                # BGR -> RGB
+    x = torch.nn.functional.interpolate(x, size=(new_h, new_w), mode="bilinear", align_corners=False)
+
+    canvas = torch.zeros((1, 3, size, size), device=device, dtype=x.dtype)
+    canvas[:, :, pad_y:pad_y + new_h, pad_x:pad_x + new_w] = x
+    canvas = canvas.div(255.0)
+    return canvas, (pad_x, pad_y, new_w, new_h)
+
+
 def unletterbox_boxes(boxes: torch.Tensor, transform, size: int = 320) -> torch.Tensor:
     """Map box coordinates (rows [cx,cy,w,h,score,class], normalized 0..1 against the size x
     size letterboxed canvas letterbox_frame() produced) back to coordinates normalized against
@@ -58,16 +91,23 @@ _BOX_COLOR = (12, 163, 12)  # BGR - matches the dashboard's "good" status green,
 _TEXT_COLOR = (255, 255, 255)
 
 
-def draw_boxes(frame_bgr: np.ndarray, boxes: torch.Tensor) -> np.ndarray:
+def draw_boxes(frame_bgr: np.ndarray, boxes: torch.Tensor, label_fn=num_to_class) -> np.ndarray:
     """Draw detection boxes (rows [cx,cy,w,h,score,class], normalized 0..1 against frame_bgr's
-    own size) onto frame_bgr in place, and return it."""
+    own size) onto frame_bgr in place, and return it.
+
+    label_fn maps a class index to its display name; defaults to num_to_class's 20-class VOC
+    lookup. A checkpoint trained with num_classes=1 (Track A's person-only chain) always outputs
+    class index 0, which num_to_class(0) resolves to "aeroplane" (index 0 in the 20-class VOC
+    list, alphabetically first) - callers driving such a checkpoint must pass a label_fn that
+    always returns "person" instead, or every box gets mislabeled despite being a correct
+    detection (same root cause as the class_filter bug in webapp.py/profile_pipeline.py)."""
     h, w = frame_bgr.shape[:2]
     for cx, cy, bw, bh, score, cls in boxes.tolist():
         x1, y1 = int((cx - bw / 2) * w), int((cy - bh / 2) * h)
         x2, y2 = int((cx + bw / 2) * w), int((cy + bh / 2) * h)
         cv2.rectangle(frame_bgr, (x1, y1), (x2, y2), _BOX_COLOR, 3)
 
-        label = f"{num_to_class(int(cls))} {score:.2f}"
+        label = f"{label_fn(int(cls))} {score:.2f}"
         (tw, th), baseline = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
         label_y = y1 if y1 - th - baseline - 6 >= 0 else y2 + th + baseline + 6
         # filled background chip behind the text - a bare stroke gets lost against busy/dark
@@ -165,6 +205,9 @@ def make_camera_callback(model_or_wrapper, conf_threshold: float = 0.1, nms_thre
     """Build the callback(image) -> image function CameraDisplay requires: crop to the model's
     input size, run detection, draw boxes, overlay FPS."""
     fps_meter = FPSMeter()
+    # a num_classes=1 checkpoint (Track A's person-only chain) always outputs class index 0,
+    # which num_to_class(0) would mislabel as "aeroplane" (VOC index 0) - see draw_boxes' docstring
+    label_fn = (lambda cls: "person") if getattr(model_or_wrapper, "num_classes", 20) == 1 else num_to_class
 
     def callback(frame_bgr: np.ndarray) -> np.ndarray:
         canvas, transform = letterbox_frame(frame_bgr, size)
@@ -172,7 +215,7 @@ def make_camera_callback(model_or_wrapper, conf_threshold: float = 0.1, nms_thre
         tensor = preprocess_frame(canvas)
         boxes = run_detection(model_or_wrapper, tensor, conf_threshold, nms_threshold, class_filter)[0]
         boxes = unletterbox_boxes(boxes, transform, size)
-        frame = draw_boxes(frame_bgr.copy(), boxes)
+        frame = draw_boxes(frame_bgr.copy(), boxes, label_fn=label_fn)
 
         fps = fps_meter.tick()
         cv2.putText(frame, f"fps={fps:.1f}", (2, 25), cv2.FONT_HERSHEY_SIMPLEX, 1,

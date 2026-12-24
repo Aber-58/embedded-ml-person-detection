@@ -1,19 +1,14 @@
-# Track A — a teammate's contribution (not my work)
+# Track A: a teammate's contribution (not my work)
 
-**This code was written by a teammate, not by me.** It's included here only so the top-level
-README's results (person-only retraining, the pruning tradeoff, the AP numbers) have the full
-system behind them instead of floating numbers with no source. Everything in the top-level
-repo — the deployment pipeline, the dashboard, the profiling, the AP re-measurement, the
-bugfixes — is my own work; this folder is not.
+**A teammate wrote this code.** It is here so that the results in the top-level README (person-only retraining, pruning,
+AP numbers) can be traced to their source.
 
 ## What this covers
 
-The team split the project into two halves: retraining/pruning a TinyYOLOv2 checkpoint for a
-single "person" class (this folder), and deploying/optimizing that checkpoint for real-time
-inference on a Jetson Nano (the rest of this repository). This folder's code:
+Retraining and pruning a TinyYOLOv2 checkpoint for the single class "person":
 
 - `person.py` → `aug.py` → `moredata.py`: a progressive finetuning chain, each stage building
-  on the previous checkpoint and unfreezing one more layer — first just the detection head,
+  on the previous checkpoint and unfreezing one more layer: first the detection head,
   then adding geometric augmentation (flip/translate/scale/rotate), then adding a second VOC
   year's worth of training data.
 - `pruning.py` + `utils/prune.py`: iterative structured pruning via a global BatchNorm-gamma
@@ -33,8 +28,7 @@ top-level `utils/` (`ap.py`, `loss.py`, `yolo.py`, `camera.py`, `viz.py`) aren't
 - Progressive retraining beat the 20-class off-the-shelf baseline on the person class alone
   (0.6845 vs. 0.677 AP), despite starting from a strict subset of its training signal.
 - The pruning run held accuracy essentially flat (0.675-0.681 AP) from 13.74M down to 7.09M
-  parameters — see `plots/pruning_curve_007_md.png` and the top-level README's pruning tradeoff
-  section, where I re-measured AP and inference time against the actual, real hardware.
+  parameters, see `plots/pruning_curve_007_md.png`. The top-level README has the AP and inference time I measured
+  on the Jetson.
 
-Checkpoints (the trained `.pt` weight files) aren't included — large binaries, and not mine to
-redistribute.
+The trained `.pt` files are not included.

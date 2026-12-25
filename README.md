@@ -12,7 +12,7 @@ files come from the course (see [Repository layout](#repository-layout)).
 
 Moving the preprocessing from the CPU to the GPU gave the largest gain in the camera pipeline:
 
-| Preprocessing | Preprocess | Full frame | FPS |
+| Preprocessing | Preprocess | Frame (excl. capture) | FPS (excl. capture) |
 |---|---:|---:|---:|
 | CPU (`cv2`) | 18.3 ms | 46.2 ms | 21.6 |
 | GPU (Torch/CUDA, `--gpu-preprocess`) | 2.5 ms (-86%) | 33.0 ms | 30.3 (+40%) |

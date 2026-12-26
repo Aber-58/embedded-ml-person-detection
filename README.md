@@ -93,7 +93,7 @@ PyTorch and 30% in ONNX Runtime. Average precision was measured on 300 images of
 
 | Path | Content |
 |---|---|
-| `tinyyolov2.py` | model for arbitrary channel widths, `decode_yolo()`, fused variant |
+| `tinyyolov2.py` | the course model, extended to arbitrary channel widths, `decode_yolo()`, fused variant |
 | `utils/model_utils.py` | reads the architecture from the state dict |
 | `utils/bn_fusion.py`, `utils/onnx_export.py` | fusion and ONNX export |
 | `utils/live_pipeline.py` | preprocessing, detection, drawing, timing per stage |
@@ -132,3 +132,8 @@ python3 webapp.py --backend onnx --person-only --gpu-preprocess --port 8000
 # Latency per stage
 python3 profile_pipeline.py --backend fused --frames 100
 ```
+
+## License
+
+My own files are under the MIT license. The course files, `tinyyolov2.py` and the teammate's code are not. The list is
+in [LICENSE](LICENSE).

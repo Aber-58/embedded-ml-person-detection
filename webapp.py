@@ -1,15 +1,8 @@
-"""Standalone live-detection dashboard for a demo-quality UI.
-
-Serves an MJPEG video stream + a stats JSON endpoint over Python's stdlib http.server (no
-Flask/FastAPI - keeps the deployment container's pinned package set untouched).
+"""Web dashboard with the live detections, an MJPEG stream and a backend switch.
 
     python3 webapp.py --backend fused --person-only --port 8000
 
-Then open http://<device-ip>:8000 in a browser. Backend (bn/fused/onnx) and the confidence
-threshold can both be switched live from the dashboard - no restart needed.
-
-Only one process can hold the camera at a time - don't run this while a Jupyter notebook cell
-also has CameraDisplay/Camera open.
+Uses only http.server, because the container on the Jetson has pinned packages.
 """
 import argparse
 import gc
@@ -34,8 +27,7 @@ BACKENDS = ("bn", "fused", "onnx")
 
 
 class DetectionState:
-    """Thread-safe holder for the latest annotated frame + stats + the live-tunable
-    confidence threshold."""
+    """Latest frame, statistics and confidence threshold, shared between threads."""
 
     def __init__(self, conf_threshold: float):
         self._lock = threading.Lock()
@@ -83,15 +75,13 @@ def load_backend(backend: str, args, device: str):
         return load_any_model(args.checkpoint, device=device).eval()
     if backend == "fused":
         return load_any_model(args.fused_pt, device=device).eval()
-    return ONNXYoloDetector(args.fused_onnx)  # picks the best available onnxruntime provider itself
+    return ONNXYoloDetector(args.fused_onnx)
 
 
 def capture_loop(state: DetectionState, stop_event: threading.Event, model, class_filter,
                   size: int = 320, nms_threshold: float = 0.25, gpu_preprocess: bool = False,
                   device: str = "cpu") -> None:
-    # A checkpoint already retrained down to a single class has no other class to filter *out*,
-    # and num_to_class(0) is "aeroplane" in the 20-class VOC table - not "person" - so a
-    # single-class checkpoint needs its own label function too.
+    # Class 0 of a one-class model is "person", in the VOC list it is "aeroplane".
     label_fn = (lambda cls: "person") if getattr(model, "num_classes", 20) == 1 else num_to_class
 
     cam = Camera(width=640, height=360, capture_width=1280, capture_height=720, capture_fps=30)
@@ -105,8 +95,6 @@ def capture_loop(state: DetectionState, stop_event: threading.Event, model, clas
                 canvas, transform = letterbox_frame(frame_bgr, size)
                 tensor = preprocess_frame(canvas)
 
-            # read live each frame (not a fixed closure value) so the dashboard's confidence
-            # slider takes effect immediately, without tearing down/reloading the model
             conf_threshold = state.get_conf_threshold()
             boxes = run_detection(model, tensor, conf_threshold, nms_threshold, class_filter)[0]
             boxes = unletterbox_boxes(boxes, transform, size)
@@ -127,10 +115,9 @@ def capture_loop(state: DetectionState, stop_event: threading.Event, model, clas
 
 
 class PipelineController:
-    """Owns the currently-running (model, capture thread) pair and can swap the backend at
-    runtime. Only one model is ever held in memory at a time - a memory-constrained device
-    won't tolerate two - so switching always fully tears down the old model (del + gc.collect +
-    empty_cache) before loading the new one."""
+    """Runs the capture thread and swaps the model. The old model is freed first, because
+    two do not fit into memory.
+    """
 
     def __init__(self, state: DetectionState, args):
         self.state = state
@@ -184,14 +171,14 @@ class PipelineController:
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
-    # set on the class before the server starts (see main())
+    # set in main()
     state: DetectionState = None
     controller: PipelineController = None
     person_only: bool = False
     dashboard_html: str = ""
 
     def log_message(self, format, *args):
-        pass  # keep the console quiet during a demo
+        pass
 
     def do_GET(self):
         path = urlparse(self.path).path
@@ -269,9 +256,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if backend not in BACKENDS:
             self.send_error(400, f"backend must be one of {BACKENDS}")
             return
-        # runs in the background - loading a model (and, on a cold GPU context, JIT-compiling
-        # its first CUDA/cuDNN kernels) can take seconds, and the HTTP response shouldn't block
-        # on that. The dashboard polls /stats.json (switching=true) to show progress meanwhile.
+        # Loading takes seconds. The dashboard polls /stats.json until "switching" is false.
         threading.Thread(target=self.controller.switch, args=(backend,), daemon=True).start()
 
         payload = json.dumps({"status": "switching", "backend": backend}).encode("utf-8")
@@ -293,7 +278,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_error(400, "value must be a float")
             return
         value = max(0.0, min(1.0, value))
-        self.state.set_conf_threshold(value)  # capture_loop picks this up on its next frame
+        self.state.set_conf_threshold(value)
 
         payload = json.dumps({"conf_threshold": value}).encode("utf-8")
         try:
@@ -316,8 +301,6 @@ def main():
     parser.add_argument("--fused-onnx", default="voc_pretrained_fused.onnx")
     parser.add_argument("--conf-threshold", type=float, default=0.35)
     parser.add_argument("--nms-threshold", type=float, default=0.25)
-    # opt-in: moves letterbox-resize + BGR->RGB + normalize onto the GPU (Torch ops) instead of
-    # cv2 on the CPU - see live_pipeline.py's letterbox_and_preprocess_gpu() docstring.
     parser.add_argument("--gpu-preprocess", action="store_true", default=False)
     parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()

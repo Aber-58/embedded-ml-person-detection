@@ -2,11 +2,11 @@ __pycache__/
 *.pyc
 .ipynb_checkpoints/
 
-# generated BN-fusion/ONNX export artifacts - reproducible from a checkpoint in seconds
+# generated from a checkpoint
 *_fused.pt
 *_fused.onnx
 *_fused.onnx.meta.json
 
-# checkpoints - large binaries, not meant to live in git
+# checkpoints
 *.pt
 *.onnx

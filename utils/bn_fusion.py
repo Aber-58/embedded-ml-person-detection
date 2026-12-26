@@ -16,12 +16,11 @@ def fuse_conv_bn_weights(
     bn_var: torch.Tensor,
     eps: float = 1e-5,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Fold a BatchNorm (in eval/running-stats mode) into the preceding bias-free conv layer.
+    """Fold a BatchNorm layer (running statistics) into the convolution before it.
 
-    y = bn(conv(x)) == conv'(x) with:
-        scale         = bn_w / sqrt(bn_var + eps)
-        fused_weight  = conv_w * scale   (per output channel)
-        fused_bias    = bn_b - bn_mean * scale
+    scale  = bn_w / sqrt(bn_var + eps)
+    weight = conv_w * scale
+    bias   = bn_b - bn_mean * scale
     """
     scale = bn_w / torch.sqrt(bn_var + eps)
     fused_weight = conv_w * scale.view(-1, 1, 1, 1)
@@ -30,11 +29,7 @@ def fuse_conv_bn_weights(
 
 
 def fuse_state_dict(state_dict: dict, eps: float = 1e-5) -> "OrderedDict[str, torch.Tensor]":
-    """Fuse every conv+bn pair found in a TinyYoloV2 state_dict into conv-only weights.
-
-    Discovers which layers have a BatchNorm dynamically (by scanning for 'bnN.weight' keys)
-    instead of assuming a fixed layer count, so this also works on pruned checkpoints.
-    """
+    """Fuse every conv/bn pair in a state dict. Works for pruned checkpoints too."""
     bn_layers = sorted(
         int(m.group(1)) for k in state_dict for m in [re.match(r"^bn(\d+)\.weight$", k)] if m
     )
@@ -70,7 +65,7 @@ def fuse_state_dict(state_dict: dict, eps: float = 1e-5) -> "OrderedDict[str, to
 
 
 def fuse_model(model: torch.nn.Module, eps: float = 1e-5) -> TinyYoloV2Fused:
-    """Build a BN-free TinyYoloV2Fused model with the fused weights of `model` (must be .eval())."""
+    """Return a TinyYoloV2Fused with the fused weights. `model` has to be in eval mode."""
     fused_state_dict = fuse_state_dict(model.state_dict(), eps=eps)
     arch = parse_state_dict_architecture(fused_state_dict)
 

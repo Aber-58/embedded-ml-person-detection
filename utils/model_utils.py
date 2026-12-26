@@ -16,8 +16,7 @@ class ArchInfo:
 
 
 def parse_state_dict_architecture(state_dict: dict) -> ArchInfo:
-    """Derive the TinyYoloV2 architecture (channel widths, num_classes, ...) purely from the
-    tensor shapes/keys present in a state_dict, so it works regardless of pruning."""
+    """Read channel widths, class count and anchors from the tensor shapes."""
 
     channels = []
     for n in range(1, 9):
@@ -52,8 +51,7 @@ def parse_state_dict_architecture(state_dict: dict) -> ArchInfo:
 
 
 def safe_load_state_dict(model: torch.nn.Module, state_dict: dict) -> None:
-    """load_state_dict wrapper that only tolerates a missing 'num_batches_tracked' buffer and
-    raises a descriptive error for any other missing/unexpected key."""
+    """load_state_dict() that allows only num_batches_tracked to be missing."""
 
     result = model.load_state_dict(state_dict, strict=False)
 
@@ -69,9 +67,7 @@ def safe_load_state_dict(model: torch.nn.Module, state_dict: dict) -> None:
 
 
 def load_any_model(source: Union[str, "os.PathLike[str]", dict], device: str = "cpu") -> torch.nn.Module:
-    """Load a TinyYoloV2/TinyYoloV2Fused model from any compatible state_dict (original,
-    person-only finetuned, pruned, or BN-fused), inferring the architecture from the checkpoint
-    itself instead of hardcoding channel widths."""
+    """Load an original, retrained, pruned or fused checkpoint (path or state dict)."""
 
     if isinstance(source, dict):
         state_dict = source

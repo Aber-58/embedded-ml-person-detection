@@ -69,6 +69,10 @@ def main():
 
             if args.gpu_preprocess:
                 tensor, transform = letterbox_and_preprocess_gpu(frame_bgr, args.size, device)
+                if device == "cuda":
+                    # CUDA calls return before the work is done. Without this, the rest of the
+                    # preprocessing is counted as inference (see README, "Timing").
+                    torch.cuda.synchronize()
             else:
                 canvas, transform = letterbox_frame(frame_bgr, args.size)
                 tensor = preprocess_frame(canvas)

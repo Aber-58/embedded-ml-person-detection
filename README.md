@@ -1,5 +1,7 @@
 # TinyYOLOv2 on a Jetson Nano
 
+[![CI](https://github.com/Aber-58/embedded-ml-person-detection/actions/workflows/ci.yml/badge.svg)](https://github.com/Aber-58/embedded-ml-person-detection/actions/workflows/ci.yml)
+
 Runs a TinyYOLOv2 person detector live from a CSI camera on a 2 GB Jetson Nano. Built for the *Embedded Machine
 Learning Lab* at KIT.
 
@@ -10,18 +12,25 @@ files come from the course (see [Repository layout](#repository-layout)).
 
 ## Results
 
-Moving the preprocessing from the CPU to the GPU gave the largest gain in the camera pipeline:
+Profiling showed that the model was not the only bottleneck. Resizing and normalizing the image on the CPU took 18 to
+21 ms per frame, 33 to 43% of the processing time:
 
-| Preprocessing | Preprocess | Frame (excl. capture) | FPS (excl. capture) |
-|---|---:|---:|---:|
-| CPU (`cv2`) | 18.3 ms | 46.2 ms | 21.6 |
-| GPU (Torch/CUDA, `--gpu-preprocess`) | 2.5 ms (-86%) | 33.0 ms | 30.3 (+40%) |
+![Time per frame by stage](plots/pipeline_profiling.png)
 
-Resizing, color conversion and normalization took 18 to 21 ms, 33 to 43% of the frame, and were the second-largest
-cost (`plots/pipeline_profiling.png`).
+I moved these steps to the GPU. The time per frame fell from 46.2 to 33.0 ms (-29%):
+
+| Preprocessing | Time per frame | Frames per second |
+|---|---:|---:|
+| CPU (`cv2`) | 46.2 ms | 21.6 |
+| GPU (Torch/CUDA, `--gpu-preprocess`) | 33.0 ms | 30.3 |
+
+Both rows exclude camera capture and use the 8.58M checkpoint with ONNX Runtime. I did not check whether the
+slightly different resizing on the GPU changes the accuracy.
 
 **Camera pipeline by backend** (capture, preprocess, inference, NMS, drawing; before the GPU preprocessing;
 `jetson_clocks` active):
+
+![Frames per second by backend](plots/fps_backend_comparison.png)
 
 | Checkpoint | BN | Fused | ONNX Runtime |
 |---|---:|---:|---:|
@@ -43,7 +52,9 @@ difference.
 | 7.09M | 35.4 fps | 48.7 fps |
 
 From 13.74M to 7.09M parameters (-48%) the accuracy stays almost flat, and the inference time falls by 35% in
-PyTorch and 30% in ONNX Runtime (`plots/pruning_tradeoff.png`).
+PyTorch and 30% in ONNX Runtime. Average precision was measured on 300 images of the VOC test split.
+
+![Inference time and accuracy of the pruned models](plots/pruning_tradeoff.png)
 
 ## How it works
 
@@ -72,6 +83,9 @@ PyTorch and 30% in ONNX Runtime (`plots/pruning_tradeoff.png`).
   run after every reboot.
 - **A wrong 4x speedup.** My first comparison showed BatchNorm fusion as about 4x faster. The backend measured first in a
   process pays CUDA's one-time startup cost. With a warmup the difference almost disappeared.
+- **Timing.** An earlier version of this README said that GPU preprocessing takes 2.5 ms. The timer stopped before
+  the GPU had finished, so part of that work was counted as inference. The total per frame is not affected.
+  `profile_pipeline.py` now waits for the GPU. I have not repeated the measurement on the board yet.
 - **A training log did not match the delivered checkpoints**, because a later run had overwritten the files. Since then
   I measured the accuracy of every checkpoint myself with `eval_checkpoints.py`.
 
@@ -79,7 +93,7 @@ PyTorch and 30% in ONNX Runtime (`plots/pruning_tradeoff.png`).
 
 | Path | Content |
 |---|---|
-| `tinyyolov2.py` | model for arbitrary channel widths, `decode_yolo()`, fused variant |
+| `tinyyolov2.py` | the course model, extended to arbitrary channel widths, `decode_yolo()`, fused variant |
 | `utils/model_utils.py` | reads the architecture from the state dict |
 | `utils/bn_fusion.py`, `utils/onnx_export.py` | fusion and ONNX export |
 | `utils/live_pipeline.py` | preprocessing, detection, drawing, timing per stage |
@@ -87,8 +101,19 @@ PyTorch and 30% in ONNX Runtime (`plots/pruning_tradeoff.png`).
 | `webapp.py`, `dashboard.html` | web dashboard |
 | `profile_pipeline.py` | latency per stage with a real camera |
 | `eval_checkpoints.py` | accuracy of all checkpoints with one method |
+| `tests/` | tests that run on a CPU with random weights |
 | `utils/viz.py`, `yolo.py`, `camera.py`, `ap.py`, `loss.py`, `dataloader.py` | **provided by the course, not my work** |
 | `context/track-a-teammate-contribution/` | **a teammate's training and pruning code, not my work** |
+
+## Tests
+
+```bash
+pip install pytest onnxscript
+pytest -q
+```
+
+They check BatchNorm fusion, ONNX export, loading of pruned models, the mapping of boxes back to the camera frame, and
+the class filter bug described above. They do not measure speed and do not need a Jetson.
 
 ## Running it
 
@@ -107,3 +132,8 @@ python3 webapp.py --backend onnx --person-only --gpu-preprocess --port 8000
 # Latency per stage
 python3 profile_pipeline.py --backend fused --frames 100
 ```
+
+## License
+
+My own files are under the MIT license. The course files, `tinyyolov2.py` and the teammate's code are not. The list is
+in [LICENSE](LICENSE).

@@ -11,8 +11,7 @@ from tinyyolov2 import decode_yolo
 
 
 class ONNXExportWrapper(nn.Module):
-    """Wraps a TinyYoloV2/TinyYoloV2Fused model to trace a fixed no-kwargs forward
-    (raw conv9 output, yolo=False) for torch.onnx.export."""
+    """Fixes yolo=False, so that only the raw network output is exported."""
 
     def __init__(self, model: nn.Module):
         super().__init__()
@@ -28,11 +27,11 @@ def export_to_onnx(
     input_size=(1, 3, 320, 320),
     opset_version: int = 12,
 ) -> None:
-    """Export the raw (undecoded) conv backbone of `model` to ONNX, plus a sidecar
-    '<onnx_path>.meta.json' with anchors/num_classes/channels, since the yolo-decode step
-    (meshgrid-based) is intentionally NOT part of the exported graph - it's redone by
-    ONNXYoloDetector via the shared `decode_yolo` function, so the ONNX and torch paths can
-    never numerically diverge."""
+    """Export the network without the YOLO decode step.
+
+    Anchors and class count go to <onnx_path>.meta.json. ONNXYoloDetector decodes with the
+    same decode_yolo() as the torch model.
+    """
 
     model.eval()
     dummy = torch.randn(*input_size)
@@ -55,20 +54,12 @@ def export_to_onnx(
         json.dump(meta, fd)
 
 
-# Preference order when the caller doesn't pin a provider: TensorRT (fastest on Jetson,
-# fuses/quantizes the graph for the GPU) > plain CUDA > CPU fallback. Only providers actually
-# built into this onnxruntime install are used - on a CPU-only onnxruntime build (e.g. a dev
-# machine without onnxruntime-gpu) this silently reduces to ["CPUExecutionProvider"], same as
-# before.
+# In order of preference. Providers missing from the onnxruntime build are skipped.
 _PREFERRED_PROVIDERS = ["TensorrtExecutionProvider", "CUDAExecutionProvider", "CPUExecutionProvider"]
 
 
 class ONNXYoloDetector:
-    """onnxruntime-based drop-in replacement for a TinyYoloV2 torch model.
-
-    ONNXYoloDetector(x) and TinyYoloV2Fused(x) (default yolo=True) return the same shape/
-    semantics, so filter_boxes/nms work unchanged regardless of which backend is used.
-    """
+    """Runs an exported model. Called like TinyYoloV2 and returns the same format."""
 
     def __init__(self, onnx_path: str, providers: Optional[list] = None):
         meta_path = onnx_path + ".meta.json"
@@ -87,9 +78,7 @@ class ONNXYoloDetector:
         self.input_name = self.session.get_inputs()[0].name
 
     def __call__(self, x: torch.Tensor, yolo: bool = True) -> torch.Tensor:
-        # onnxruntime's Python API only accepts host (numpy) arrays - x may already be a CUDA
-        # tensor (e.g. when the caller used letterbox_and_preprocess_gpu()), so bring it back
-        # first; a no-op .cpu() if x was already on the host, as before this change.
+        # session.run() takes numpy arrays, so a CUDA tensor is copied to the CPU here.
         raw = self.session.run(None, {self.input_name: x.cpu().numpy()})[0]
         raw = torch.from_numpy(raw)
         if yolo:

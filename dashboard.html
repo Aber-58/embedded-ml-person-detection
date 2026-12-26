@@ -276,9 +276,9 @@
   });
 
   function fpsStatusFor(fps) {
-    if (fps >= 12) return { cls: 'good', label: '● smooth' };
-    if (fps >= 5) return { cls: 'warning', label: '▲ noticeable lag' };
-    return { cls: 'critical', label: '✕ slow' };
+    if (fps >= 12) return { cls: 'good', label: '● above 12 fps' };
+    if (fps >= 5) return { cls: 'warning', label: '▲ 5 to 12 fps' };
+    return { cls: 'critical', label: '✕ below 5 fps' };
   }
 
   async function poll() {

@@ -1,19 +1,7 @@
-"""Structured channel pruning for TinyYoloV2.
+"""Structured pruning for TinyYoloV2: removes whole channels.
 
-TinyYoloV2 is a plain sequential stack (conv1..conv8, each optionally followed by its own
-BatchNorm, then conv9 as the fixed-size YOLO head) with no skip connections - every conv's
-input channels are exactly the previous conv's output channels. That makes structured pruning
-(removing whole output channels, not just zeroing individual weights) straightforward: build a
-smaller TinyYoloV2 via its existing `channels=` constructor argument, then copy over the
-highest-importance channel slices from the original model so the smaller network starts from
-good (not random) weights - finetuning afterwards only has to compensate for the removed
-capacity, not relearn from scratch.
-
-Unstructured pruning (zeroing individual weights while keeping tensor shapes the same) is
-deliberately not used here: without specialized sparse-tensor kernels (which neither plain
-PyTorch eager mode nor onnxruntime's CPU/CUDA providers have for this use case), a sparse
-weight tensor runs through the exact same dense matmul/conv kernels at the exact same speed -
-zeroing weights alone would not gain any FPS at all, only actual channel removal reduces FLOPs.
+The network has no skip connections, so each conv only depends on the channels kept in the one
+before. Setting single weights to zero would not make a dense convolution faster.
 """
 import torch
 
@@ -21,34 +9,22 @@ from tinyyolov2 import TinyYoloV2
 
 
 def _channel_importance(conv_weight: torch.Tensor) -> torch.Tensor:
-    """L1-norm of each output channel's filter weights - the standard 'small magnitude = least
-    important' criterion for structured filter pruning (Li et al., 'Pruning Filters for
-    Efficient ConvNets')."""
+    """L1 norm of each output channel (Li et al., Pruning Filters for Efficient ConvNets)."""
     return conv_weight.detach().abs().sum(dim=(1, 2, 3))
 
 
 def _keep_indices(importance: torch.Tensor, keep_ratio: float) -> torch.Tensor:
-    """Indices of the top `keep_ratio` fraction of channels by importance, sorted ascending so
-    the pruned model's channel order matches the original's relative order (not required for
-    correctness, just keeps things easier to reason about/debug)."""
+    """Indices of the most important channels, in their original order."""
     num_keep = max(1, int(round(len(importance) * keep_ratio)))
     keep = torch.topk(importance, num_keep).indices
     return keep.sort().values
 
 
 def prune_tinyyolov2(model: TinyYoloV2, keep_ratios) -> TinyYoloV2:
-    """Return a new, smaller TinyYoloV2 with conv1..conv8's output channels pruned down to
-    `keep_ratios` (a single float applied to all 8 layers, or a list of 8 per-layer floats -
-    later layers often tolerate more aggressive pruning than early ones, which mostly still
-    need to encode general low-level features used throughout the network).
+    """Return a smaller model. `keep_ratios` is one value for conv1 to conv8, or eight values.
 
-    conv9 (the YOLO head) keeps its output channel count fixed - num_anchors*(5+num_classes)
-    is an architectural constant, not something to prune - only its input channels shrink to
-    match conv8's new width.
-
-    Works on either a `batch_norm=True` or a fused (`batch_norm=False`) model; prune BEFORE
-    BN-fusion though - Track B's bn_fusion.py is meant to run on whatever the final pruned
-    architecture ends up being, not the other way around."""
+    Prune before BatchNorm fusion. conv9 keeps its outputs, they are fixed by the YOLO head.
+    """
     if isinstance(keep_ratios, (int, float)):
         keep_ratios = [keep_ratios] * 8
     assert len(keep_ratios) == 8, "need one keep_ratio per conv1..conv8"
@@ -65,7 +41,7 @@ def prune_tinyyolov2(model: TinyYoloV2, keep_ratios) -> TinyYoloV2:
     pruned = TinyYoloV2(num_classes=model.num_classes, channels=new_channels,
                          batch_norm=model.batch_norm)
 
-    in_idx = None  # None => keep all input channels (conv1's input is the fixed 3-channel image)
+    in_idx = None  # conv1 keeps its 3 input channels
     for i in range(1, 9):
         old_conv = getattr(model, f"conv{i}")
         new_conv = getattr(pruned, f"conv{i}")

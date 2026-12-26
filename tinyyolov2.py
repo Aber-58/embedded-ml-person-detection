@@ -6,7 +6,7 @@ DEFAULT_CHANNELS = (16, 32, 64, 128, 256, 512, 1024, 1024)
 
 
 def decode_yolo(raw: torch.Tensor, anchors: torch.Tensor) -> torch.Tensor:
-    """Decode raw conv9 output (B, nA*(5+C), H, W) into yolo-mode boxes (B, nA, H, W, 5+C)."""
+    """Decode raw conv9 output (B, A*(5+C), H, W) into boxes (B, A, H, W, 5+C)."""
     nB, _, nH, nW = raw.shape
     nA = anchors.shape[0]
 
@@ -105,7 +105,7 @@ class TinyYoloV2(nn.Module):
 
 
 class TinyYoloV2Fused(TinyYoloV2):
-    """TinyYoloV2 variant without BatchNorm layers, for use with fused conv+bn weights."""
+    """TinyYoloV2 without BatchNorm layers, for fused weights."""
 
     def __init__(self, num_classes=20, channels=None):
         super().__init__(num_classes=num_classes, channels=channels, batch_norm=False)

@@ -5,8 +5,8 @@ This license covers only the files written by Albert Ratschinski:
   utils/onnx_export.py, utils/pruning.py, scripts/, tests/, README.md and plots/
 
 It does not cover the course material (utils/ap.py, utils/camera.py,
-utils/dataloader.py, utils/loss.py, utils/viz.py, utils/yolo.py), tinyyolov2.py,
-which extends the course version, or context/track-a-teammate-contribution/.
+utils/dataloader.py, utils/loss.py, utils/viz.py, utils/yolo.py) or
+tinyyolov2.py, which extends the course version.
 
 MIT License
 

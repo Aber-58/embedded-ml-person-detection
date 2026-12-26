@@ -1,14 +1,7 @@
-"""Independently re-evaluate a list of checkpoints with one consistent AP methodology
-(11-point interpolated AP, first N images of the VOC person-filtered validation split,
-confidence threshold 0.0, NMS 0.5).
+"""Measures the average precision of one or more checkpoints with the same method:
+11-point AP, first N person images of the VOC validation split, confidence 0.0, NMS 0.5.
 
-Exists because a training log doesn't always match what actually shipped: one of the training
-runs this pipeline was built to deploy had a log describing a gentler pruning schedule than the
-checkpoint files on disk actually contained (an artifact of a later, more aggressive run
-overwriting the same filenames without the log being regenerated). Only an independent, fresh
-measurement can be trusted over a changelog - see the README's "rigor note."
-
-    python3 eval_checkpoints.py checkpoint_a.pt checkpoint_b.pt ...
+    python3 eval_checkpoints.py checkpoint_a.pt checkpoint_b.pt
 """
 import argparse
 import json

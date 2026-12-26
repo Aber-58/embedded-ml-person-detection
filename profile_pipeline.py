@@ -1,19 +1,14 @@
-"""Per-stage pipeline profiler: capture / preprocess / H2D / inference / D2H / NMS / draw,
-averaged over real camera frames. Plain FPS numbers can't say *where* the time goes - this
-fills in that breakdown so "why is fused-cuda stuck near 10fps despite jetson_clocks" has an
-actual answer instead of a guess.
+"""Measures how long each stage of the camera pipeline takes, averaged over real frames.
 
-Run inside the target container (needs torch/cv2/the real camera; only one process may hold
-the camera at a time - close any Jupyter cell with Camera/CameraDisplay open first):
-    python3 profile_pipeline.py --backend bn
-    python3 profile_pipeline.py --backend fused
     python3 profile_pipeline.py --backend onnx
-    python3 profile_pipeline.py --backend onnx --gpu-preprocess   # see live_pipeline.py
+    python3 profile_pipeline.py --backend onnx --gpu-preprocess
+
+Only one process can use the camera, so close open notebooks first.
 """
 import argparse
 import time
 
-import cv2  # noqa: F401  (import before torch - avoids a glibc static-TLS crash on this board)
+import cv2  # noqa: F401  (has to come before torch on the Jetson: static TLS error)
 import torch
 
 from utils.camera import Camera
@@ -48,13 +43,8 @@ def main():
     else:
         model = ONNXYoloDetector(args.fused_onnx)  # picks its own onnxruntime provider
 
-    # A checkpoint already retrained down to a single class has no other class to filter *out*,
-    # and its one output class is index 0 - not the 20-class VOC "person" index class_to_num()
-    # returns. Applying the filter unconditionally would silently drop every detection for any
-    # single-class checkpoint.
+    # One-class models only output class 0, the VOC index for "person" is 14.
     class_filter = class_to_num("person") if (args.person_only and model.num_classes > 1) else None
-    # Same reasoning for the label: num_to_class(0) is "aeroplane" in the 20-class VOC table,
-    # which would mislabel a correctly detected person on a single-class checkpoint.
     label_fn = (lambda cls: "person") if getattr(model, "num_classes", 20) == 1 else num_to_class
 
     cam = Camera(width=640, height=360, capture_width=1280, capture_height=720, capture_fps=30)
@@ -70,8 +60,7 @@ def main():
             if args.gpu_preprocess:
                 tensor, transform = letterbox_and_preprocess_gpu(frame_bgr, args.size, device)
                 if device == "cuda":
-                    # CUDA calls return before the work is done. Without this, the rest of the
-                    # preprocessing is counted as inference (see README, "Timing").
+                    # Otherwise the rest of the preprocessing is counted as inference.
                     torch.cuda.synchronize()
             else:
                 canvas, transform = letterbox_frame(frame_bgr, args.size)
@@ -105,12 +94,12 @@ def main():
           f"gpu_preprocess={args.gpu_preprocess} ({n} frames after {args.warmup} warmup)\n")
     for stage, total in stage_totals.items():
         avg = total / n
-        share = f"  ({100 * avg / pipeline_ms:.0f}% of pipeline)" if stage != "capture_ms" else "  (excluded from pipeline total below)"
+        share = f"  ({100 * avg / pipeline_ms:.0f}% of pipeline)" if stage != "capture_ms" else "  (not in pipeline total)"
         print(f"  {stage:16s} {avg:7.2f} ms{share}")
     print(f"\n  pipeline total   {pipeline_ms:7.2f} ms  -> {1000 / pipeline_ms:.2f} fps "
-          f"(preprocess..draw, matches earlier benchmark methodology)")
+          f"(without capture)")
     print(f"  incl. capture    {pipeline_ms + capture_ms:7.2f} ms  -> "
-          f"{1000 / (pipeline_ms + capture_ms):.2f} fps (real end-to-end, capture included)")
+          f"{1000 / (pipeline_ms + capture_ms):.2f} fps (with capture)")
 
 
 if __name__ == "__main__":
